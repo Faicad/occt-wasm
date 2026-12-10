@@ -1,5 +1,43 @@
 # Changelog
 
+## [5.27.0](https://github.com/andymai/occt-wasm/compare/v5.26.0...v5.27.0) (2026-12-08)
+
+
+### Features
+
+* **facade:** stretch a shape at a plane or behind a face ([#606](https://github.com/andymai/occt-wasm/issues/606)) ([b60a1ca](https://github.com/andymai/occt-wasm/commit/b60a1ca1faafd8e9421c94459296c11204a4fab0))
+
+
+### Bug Fixes
+
+* **deps:** bump serde_json to 1.0.157 ([#603](https://github.com/andymai/occt-wasm/issues/603)) ([505369e](https://github.com/andymai/occt-wasm/commit/505369eb4015e2c08341676a0519d732b9ce9420))
+
+## [5.26.0](https://github.com/andymai/occt-wasm/compare/v5.25.1...v5.26.0) (2026-12-07)
+
+
+### Features
+
+* **facade:** offset selected faces of a solid (offsetFaces) ([#601](https://github.com/andymai/occt-wasm/issues/601)) ([56deb37](https://github.com/andymai/occt-wasm/commit/56deb3781319e1b10222a5731d878a481cd415fe))
+
+
+### Bug Fixes
+
+* **crate:** require wasmtime 48.0.11 ([#597](https://github.com/andymai/occt-wasm/issues/597)) ([a91f8b5](https://github.com/andymai/occt-wasm/commit/a91f8b5f3feed131787d933aa00b14f2991cc387))
+
+## [5.25.1](https://github.com/andymai/occt-wasm/compare/v5.25.0...v5.25.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **facade:** find the face that a ray starts on in castRays ([#593](https://github.com/andymai/occt-wasm/issues/593)) ([73ec669](https://github.com/andymai/occt-wasm/commit/73ec669ed491e3da3801ec717e86722cc603f761))
+
+## [5.25.0](https://github.com/andymai/occt-wasm/compare/v5.24.1...v5.25.0) (2026-12-06)
+
+
+### Features
+
+* **facade:** add castRays to cast many rays with one face intersector ([#590](https://github.com/andymai/occt-wasm/issues/590)) ([cdddedb](https://github.com/andymai/occt-wasm/commit/cdddedb4f517dfac20c8c02576f59ac173e68786))
+
 ## [5.24.1](https://github.com/andymai/occt-wasm/compare/v5.24.0...v5.24.1) (2026-12-02)
 
 

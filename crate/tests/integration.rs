@@ -1761,3 +1761,201 @@ fn thread_groove_is_a_valid_solid_of_the_exact_volume() {
         "volume {volume}, exact {exact}"
     );
 }
+
+#[test]
+fn cast_rays_finds_the_nearest_face_of_each_ray() {
+    let Some(mut kernel) = try_kernel() else {
+        return;
+    };
+    let block = kernel.make_box(10.0, 20.0, 30.0).unwrap();
+    let cylinder = kernel.make_cylinder(2.0, 30.0).unwrap();
+    let bore = kernel.translate(cylinder, 5.0, 10.0, 0.0).unwrap();
+    let plate = kernel.cut(block, bore).unwrap();
+    // from the bore's axis to its wall, from outside to the face at x = 0, and
+    // along the bore, which crosses nothing
+    let rays = [
+        5.0, 10.0, 15.0, 10.0, 0.0, 0.0, //
+        -5.0, 5.0, 5.0, 10.0, 0.0, 0.0, //
+        5.0, 10.0, 15.0, 0.0, 0.0, 10.0,
+    ];
+    let hits = kernel.cast_rays(plate, &rays, 1e-7).unwrap();
+    assert_eq!(hits.len(), 15);
+    assert!((hits[0] - 2.0).abs() < 1e-6, "bore wall at {}", hits[0]);
+    assert!((hits[1] - 7.0).abs() < 1e-6, "bore wall at x = {}", hits[1]);
+    let faces = kernel.get_sub_shapes(plate, "face").unwrap();
+    // the face's position comes back as a double, which f64::from(u32) meets
+    // exactly
+    let position = (0_u32..)
+        .take(faces.len())
+        .position(|i| (f64::from(i) - hits[4]).abs() < 0.5)
+        .unwrap();
+    let bore_face = faces[position];
+    assert_eq!(kernel.surface_type(bore_face).unwrap(), "cylinder");
+    assert!((hits[5] - 5.0).abs() < 1e-6, "face at {}", hits[5]);
+    assert!(
+        hits[10] < 0.0,
+        "the ray along the bore met a face at {}",
+        hits[10]
+    );
+    assert!(
+        hits[14] < 0.0,
+        "the ray along the bore met face {}",
+        hits[14]
+    );
+    let bad = kernel.cast_rays(plate, &[1.0, 2.0], 1e-7);
+    assert!(
+        bad.is_err(),
+        "a ray of fewer than six values must be rejected"
+    );
+}
+
+#[test]
+fn cast_rays_finds_the_face_that_a_ray_starts_on() {
+    let Some(mut kernel) = try_kernel() else {
+        return;
+    };
+    let block = kernel.make_box(10.0, 20.0, 30.0).unwrap();
+    let faces = kernel.get_sub_shapes(block, "face").unwrap();
+    // an origin on each face and a direction into the box; the axis names the
+    // coordinate that the face holds constant
+    let starts: [([f64; 6], usize); 6] = [
+        ([0.0, 10.0, 15.0, 4.0, 0.0, 0.0], 0),
+        ([10.0, 10.0, 15.0, -4.0, 0.0, 0.0], 0),
+        ([5.0, 0.0, 15.0, 0.0, 4.0, 0.0], 1),
+        ([5.0, 20.0, 15.0, 0.0, -4.0, 0.0], 1),
+        ([5.0, 10.0, 0.0, 0.0, 0.0, 4.0], 2),
+        ([5.0, 10.0, 30.0, 0.0, 0.0, -4.0], 2),
+    ];
+    for (ray, axis) in starts {
+        // one call for each ray, so that it is the first ray of its intersector
+        let hit = kernel.cast_rays(block, &ray, 1e-7).unwrap();
+        assert!(hit[4] >= 0.0, "the ray from {:?} met no face", &ray[..3]);
+        assert!(
+            hit[0].abs() < 1e-9,
+            "the ray from {:?} met a face at {}",
+            &ray[..3],
+            hit[0]
+        );
+        let position = (0_u32..)
+            .take(faces.len())
+            .position(|i| (f64::from(i) - hit[4]).abs() < 0.5)
+            .unwrap();
+        let bounds = kernel.get_bounding_box(faces[position], false).unwrap();
+        let (low, high) = match axis {
+            0 => (bounds.min.x, bounds.max.x),
+            1 => (bounds.min.y, bounds.max.y),
+            _ => (bounds.min.z, bounds.max.z),
+        };
+        assert!(
+            (low - ray[axis]).abs() < 1e-6 && (high - ray[axis]).abs() < 1e-6,
+            "the ray from {:?} met the face from {low} to {high}",
+            &ray[..3]
+        );
+    }
+}
+
+#[test]
+fn offset_faces_moves_selected_faces_only() {
+    let Some(mut kernel) = try_kernel() else {
+        return;
+    };
+    let block = kernel.make_box(20.0, 30.0, 10.0).unwrap();
+    let mut top = None;
+    for face in kernel.get_sub_shapes(block, "face").unwrap() {
+        let center = kernel.get_surface_center_of_mass(face).unwrap();
+        if (center[2] - 10.0).abs() < 1e-9 {
+            top = Some(face);
+        }
+    }
+    let top = top.unwrap();
+
+    let moved = kernel
+        .offset_faces(block, &[top], &[-1.0], 0.0, 1e-6)
+        .unwrap();
+    assert!(kernel.is_valid(moved).unwrap());
+    let volume = kernel.get_volume(moved).unwrap();
+    assert!((volume - 5400.0).abs() < 1e-6, "volume {volume}");
+
+    let grown = kernel
+        .offset_faces(block, &[top], &[0.0], 1.0, 1e-6)
+        .unwrap();
+    let bounds = kernel.get_bounding_box(grown, false).unwrap();
+    assert!((bounds.max.z - 10.0).abs() < 1e-6, "top {}", bounds.max.z);
+    assert!((bounds.min.z + 1.0).abs() < 1e-6, "bottom {}", bounds.min.z);
+
+    let hashes: Vec<i32> = kernel
+        .get_sub_shapes(block, "face")
+        .unwrap()
+        .into_iter()
+        .map(|f| kernel.hash_code(f, BOUND).unwrap())
+        .collect();
+    let evo = kernel
+        .offset_faces_with_history(block, &[top], &[-1.0], 0.0, 1e-6, &hashes, BOUND)
+        .unwrap();
+    let volume = kernel.get_volume(evo.result()).unwrap();
+    assert!((volume - 5400.0).abs() < 1e-6, "volume {volume}");
+    assert_eq!(evo.generated.len(), 18);
+
+    let err = kernel
+        .offset_faces(block, &[top, top], &[-1.0, -2.0], 0.0, 1e-6)
+        .unwrap_err();
+    assert!(format!("{err}").contains("given twice"), "got: {err}");
+    let err = kernel
+        .offset_faces(block, &[top], &[], 0.0, 1e-6)
+        .unwrap_err();
+    assert!(
+        format!("{err}").contains("one entry per face"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn stretch_moves_the_part_past_a_plane() {
+    // The 1440 mm³ block less 0.15 mm of its 18 x 4 section.
+    const SHORTER: f64 = 1429.2;
+    let Some(mut kernel) = try_kernel() else {
+        return;
+    };
+    let block = kernel.make_box(20.0, 18.0, 4.0).unwrap();
+    let mut wall = None;
+    for face in kernel.get_sub_shapes(block, "face").unwrap() {
+        let center = kernel.get_surface_center_of_mass(face).unwrap();
+        if (center[0] - 20.0).abs() < 1e-9 {
+            wall = Some(face);
+        }
+    }
+    let wall = wall.unwrap();
+
+    let shorter = kernel
+        .stretch(block, 10.0, 0.0, 0.0, 1.0, 0.0, 0.0, -0.15)
+        .unwrap();
+    assert!(kernel.is_valid(shorter).unwrap());
+    let volume = kernel.get_volume(shorter).unwrap();
+    assert!((volume - SHORTER).abs() < 1e-6, "volume {volume}");
+
+    let longer = kernel.stretch_face(block, wall, 1.0).unwrap();
+    let bounds = kernel.get_bounding_box(longer, false).unwrap();
+    assert!((bounds.max.x - 21.0).abs() < 1e-6, "end {}", bounds.max.x);
+
+    let hashes: Vec<i32> = kernel
+        .get_sub_shapes(block, "face")
+        .unwrap()
+        .into_iter()
+        .map(|f| kernel.hash_code(f, BOUND).unwrap())
+        .collect();
+    let evo = kernel
+        .stretch_face_with_history(block, wall, -0.15, &hashes, BOUND)
+        .unwrap();
+    let volume = kernel.get_volume(evo.result()).unwrap();
+    assert!((volume - SHORTER).abs() < 1e-6, "volume {volume}");
+    assert_eq!(evo.modified.len(), 18);
+    let evo = kernel
+        .stretch_with_history(block, 10.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.15, &hashes, BOUND)
+        .unwrap();
+    assert_eq!(evo.modified.len(), 18);
+
+    let err = kernel
+        .stretch(block, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        .unwrap_err();
+    assert!(format!("{err}").contains("no length"), "got: {err}");
+}

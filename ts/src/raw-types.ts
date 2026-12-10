@@ -269,6 +269,10 @@ export interface OcctRawKernel {
     offset(solidId: number, distance: number, tolerance: number): number;
     shellWithJoin(solidId: number, faceIds: EmbindVectorU32, thickness: number, tolerance: number, joinType: number): number;
     offsetWithJoin(solidId: number, distance: number, tolerance: number, joinType: number): number;
+    /** Move face i by `distances[i]`, and every other face by `others`, with the Intersection join. */
+    offsetFaces(solidId: number, faceIds: EmbindVectorU32, distances: EmbindVectorF64, others: number, tolerance: number): number;
+    stretch(shapeId: number, ox: number, oy: number, oz: number, nx: number, ny: number, nz: number, distance: number): number;
+    stretchFace(shapeId: number, faceId: number, distance: number): number;
     /** @deprecated The neutral plane is fixed to the XY plane through the origin: use `draftFaces`. */
     draft(shapeId: number, faceId: number, angle: number, dx: number, dy: number, dz: number): number;
     /**
@@ -414,6 +418,7 @@ export interface OcctRawKernel {
     getCenterOfMass(id: number): EmbindVectorF64;
     getInertia(id: number): EmbindVectorF64;
     containsPoint(id: number, x: number, y: number, z: number, tolerance: number): boolean;
+    castRays(id: number, rays: EmbindVectorF64, tolerance: number): EmbindVectorF64;
     getSurfaceCenterOfMass(faceId: number): EmbindVectorF64;
     getLinearCenterOfMass(id: number): EmbindVectorF64;
     surfaceCurvature(faceId: number, u: number, v: number): EmbindVectorF64;
@@ -498,6 +503,9 @@ export interface OcctRawKernel {
     offsetWithHistory(solidId: number, distance: number, tolerance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number): RawEvolutionData;
     shellWithHistoryAndJoin(solidId: number, faceIds: EmbindVectorU32, thickness: number, tolerance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number, joinType: number): RawEvolutionData;
     offsetWithHistoryAndJoin(solidId: number, distance: number, tolerance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number, joinType: number): RawEvolutionData;
+    offsetFacesWithHistory(solidId: number, faceIds: EmbindVectorU32, distances: EmbindVectorF64, others: number, tolerance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number): RawEvolutionData;
+    stretchWithHistory(shapeId: number, ox: number, oy: number, oz: number, nx: number, ny: number, nz: number, distance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number): RawEvolutionData;
+    stretchFaceWithHistory(shapeId: number, faceId: number, distance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number): RawEvolutionData;
     thickenWithHistory(shapeId: number, thickness: number, tolerance: number, inputFaceHashes: EmbindVectorI32, hashUpperBound: number): RawEvolutionData;
 
     // Null shape

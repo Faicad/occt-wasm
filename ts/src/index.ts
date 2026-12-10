@@ -56,9 +56,12 @@ export {
     type NurbsSurfaceData,
     type NurbsSurfaceInput,
     type OcctModuleFactory,
+    type OffsetFacesOptions,
     type ShapeQueryResult,
     type PointClassification,
     type ProjectionData,
+    type Ray,
+    type RayHit,
     type ShapeHandle,
     type ShapeOrientation,
     type ShapeType,
@@ -130,8 +133,11 @@ import type {
     NurbsCurveData,
     NurbsSurfaceData,
     NurbsSurfaceInput,
+    OffsetFacesOptions,
     PointClassification,
     ProjectionData,
+    Ray,
+    RayHit,
     ShapeHandle,
     ShapeQueryResult,
     ShapeOrientation,
@@ -687,6 +693,95 @@ export class OcctKernel {
         return wrap("offset", () => handle(joinType === JoinType.Arc
             ? this.#raw.offset(solid, distance, tolerance)
             : this.#raw.offsetWithJoin(solid, distance, tolerance, RAW_JOIN_CODE[joinType])));
+    }
+
+    /**
+     * Move faces of a solid along their normals, as a "move face" or "offset
+     * face" feature does. The faces around a moved face extend or trim to meet
+     * it, and the edges stay sharp. Use it to add clearance to a bore or a
+     * pocket, or to grow a boss. A compound around one solid, as a boolean
+     * result can be, offsets as that solid.
+     *
+     * A face's distance also moves every face that is tangent to it, through
+     * any number of tangent faces. Thus a fillet stays tangent to the face it
+     * blends. Two selected faces in one tangent chain must have the same
+     * distance.
+     *
+     * When no face moves, the result is a new handle to the solid. Throws if a
+     * face is not a face of the solid, if a distance moves a face past the
+     * faces around it, or if the result is not a valid solid.
+     *
+     * @param faces - A face of `solid`, or several.
+     * @param distance - One distance, or one for each face. A positive distance
+     *     moves a face out of the material, and a negative one moves it in:
+     *     `-0.2` on a bore wall makes the bore 0.2 larger in radius.
+     * @param tolerance - OCCT precision for the offset reconstruction. Use
+     *     `1e-6` for precise offsets (matches brepjs default).
+     * @param options - `others` moves every other face by that distance.
+     * @throws OcctError naming two faces of one tangent chain with different
+     *     distances
+     */
+    offsetFaces(
+        solid: ShapeHandle,
+        faces: ShapeHandle | readonly ShapeHandle[],
+        distance: number | readonly number[],
+        tolerance: number,
+        options: OffsetFacesOptions = {},
+    ): ShapeHandle {
+        return wrap("offsetFaces", () => {
+            const faceList: ShapeHandle[] = Array.isArray(faces) ? [...(faces as readonly ShapeHandle[])] : [faces as ShapeHandle];
+            return this.#withU32(faceList, (faceVec) =>
+                this.#withF64(perItem(faceList.length, distance), (distanceVec) =>
+                    handle(this.#raw.offsetFaces(solid, faceVec, distanceVec, options.others ?? 0, tolerance)),
+                ),
+            );
+        });
+    }
+
+    /**
+     * Stretch a shape at a plane. The part on the `normal` side of the plane
+     * through `origin` moves by `distance` along `normal`. The faces that cross
+     * the plane get longer or shorter, so they stay joined to the part that
+     * moves. A negative distance takes out a slab of that thickness behind the
+     * plane. Use it to make a part longer or shorter and keep its fillets,
+     * holes, and pockets as they are.
+     *
+     * The shape between the plane and its moved copy must be a prism along
+     * `normal`. Each face that crosses that slab must be a plane parallel to
+     * `normal`, a cylinder with its axis along `normal`, or an extrusion along
+     * `normal`. The result has the same faces, edges, and vertices as the
+     * shape. When `distance` is 0, the result is a new handle to the shape.
+     *
+     * @param normal - The direction of the move. It does not need to be a unit
+     *     vector.
+     * @throws OcctError naming the face, edge, or vertex that makes the slab
+     *     something other than a prism
+     */
+    stretch(shape: ShapeHandle, origin: Vec3, normal: Vec3, distance: number): ShapeHandle {
+        return wrap("stretch", () =>
+            handle(this.#raw.stretch(shape, origin.x, origin.y, origin.z, normal.x, normal.y, normal.z, distance)),
+        );
+    }
+
+    /**
+     * Move a planar face of a shape along its outward normal, and stretch the
+     * shape behind it to stay joined. A positive distance moves the face out of
+     * the material, and a negative one moves it in.
+     *
+     * The shape stretches at the prism section behind the face that is nearest
+     * to it, as {@link OcctKernel.stretch} does at a plane. Thus everything
+     * between the face and that section moves with the face: on a box with
+     * rounded vertical edges, the end wall and its two rounds move, and the
+     * rounds keep their radius. A negative distance skips a section that is
+     * not longer than the distance. When `distance` is 0, the result is a new
+     * handle to the shape.
+     *
+     * @param face - A planar face of `shape`.
+     * @throws OcctError when no section behind the face is a prism along its
+     *     normal, or when a negative distance is longer than that section
+     */
+    stretchFace(shape: ShapeHandle, face: ShapeHandle, distance: number): ShapeHandle {
+        return wrap("stretchFace", () => handle(this.#raw.stretchFace(shape, face, distance)));
     }
 
     /**
@@ -2031,6 +2126,26 @@ export class OcctKernel {
     }
 
     /**
+     * Where each ray first crosses a shape's faces, within `tolerance`, or
+     * `null` where it crosses none. One face intersector is loaded for all the
+     * rays, so many rays cost one set-up rather than one section of the shape
+     * by a line edge each. A hit names its face by position among the shape's
+     * faces, as {@link subShapesIndexed} counts them.
+     */
+    castRays(shape: ShapeHandle, rays: readonly Ray[], tolerance = 1e-7): (RayHit | null)[] {
+        return wrap("castRays", () => {
+            const flat = rays.flatMap((r) => [r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z]);
+            const values = this.#withF64(flat, (vec) => this.#drainVector(this.#raw.castRays(shape, vec, tolerance), Float64Array));
+            const hits: (RayHit | null)[] = [];
+            for (let i = 0; i + 4 < values.length; i += 5) {
+                const [distance = -1, x = 0, y = 0, z = 0, face = -1] = values.slice(i, i + 5);
+                hits.push(face < 0 ? null : { distance, point: { x, y, z }, face });
+            }
+            return hits;
+        });
+    }
+
+    /**
      * Surface (area-weighted) center of mass for a face. Equivalent to
      * `BRepGProp::SurfaceProperties(face, props).CentreOfMass()`.
      *
@@ -2954,6 +3069,76 @@ export class OcctKernel {
                 ? this.#raw.offsetWithHistory(solid, distance, tolerance, hashes, hashUpperBound)
                 : this.#raw.offsetWithHistoryAndJoin(solid, distance, tolerance, hashes, hashUpperBound, RAW_JOIN_CODE[joinType])));
         });
+    }
+
+    /**
+     * {@link OcctKernel.offsetFaces} with face history. Each face of the solid
+     * is reported as generating its face of the result, as
+     * {@link OcctKernel.offsetWithHistory} reports it. When no face moves, the
+     * history is empty.
+     */
+    offsetFacesWithHistory(
+        solid: ShapeHandle,
+        faces: ShapeHandle | readonly ShapeHandle[],
+        distance: number | readonly number[],
+        tolerance: number,
+        inputFaceHashes: number[],
+        hashUpperBound: number,
+        options: OffsetFacesOptions = {},
+    ): EvolutionData {
+        return wrap("offsetFacesWithHistory", () => {
+            const faceList: ShapeHandle[] = Array.isArray(faces) ? [...(faces as readonly ShapeHandle[])] : [faces as ShapeHandle];
+            return this.#withU32(faceList, (faceVec) =>
+                this.#withF64(perItem(faceList.length, distance), (distanceVec) =>
+                    this.#withI32(inputFaceHashes, (hashes) =>
+                        this.#extractEvolution(this.#raw.offsetFacesWithHistory(
+                            solid, faceVec, distanceVec, options.others ?? 0, tolerance, hashes, hashUpperBound,
+                        )),
+                    ),
+                ),
+            );
+        });
+    }
+
+    /**
+     * {@link OcctKernel.stretch} with face history. Each face of the shape is
+     * reported as modified into one face of the result. When `distance` is 0,
+     * the history is empty.
+     */
+    stretchWithHistory(
+        shape: ShapeHandle,
+        origin: Vec3,
+        normal: Vec3,
+        distance: number,
+        inputFaceHashes: number[],
+        hashUpperBound: number,
+    ): EvolutionData {
+        return wrap("stretchWithHistory", () =>
+            this.#withI32(inputFaceHashes, (hashes) =>
+                this.#extractEvolution(this.#raw.stretchWithHistory(
+                    shape, origin.x, origin.y, origin.z, normal.x, normal.y, normal.z, distance, hashes, hashUpperBound,
+                )),
+            ),
+        );
+    }
+
+    /**
+     * {@link OcctKernel.stretchFace} with face history. Each face of the shape
+     * is reported as modified into one face of the result. When `distance` is
+     * 0, the history is empty.
+     */
+    stretchFaceWithHistory(
+        shape: ShapeHandle,
+        face: ShapeHandle,
+        distance: number,
+        inputFaceHashes: number[],
+        hashUpperBound: number,
+    ): EvolutionData {
+        return wrap("stretchFaceWithHistory", () =>
+            this.#withI32(inputFaceHashes, (hashes) =>
+                this.#extractEvolution(this.#raw.stretchFaceWithHistory(shape, face, distance, hashes, hashUpperBound)),
+            ),
+        );
     }
 
     thickenWithHistory(shape: ShapeHandle, thickness: number, tolerance: number, inputFaceHashes: number[], hashUpperBound: number): EvolutionData {

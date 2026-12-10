@@ -96,6 +96,16 @@ export interface NeutralPlane {
     normal: Vec3;
 }
 
+/** Options for `offsetFaces` and `offsetFacesWithHistory`. */
+export interface OffsetFacesOptions {
+    /**
+     * The distance of every face that is not selected and is not in the
+     * tangent chain of a selected face. Defaults to 0: those faces stay where
+     * they are.
+     */
+    others?: number;
+}
+
 /**
  * Length unit of a STEP file, or of an `XCAFDocument`. The kernel's own shapes
  * and its STEP imports are in millimeters.
@@ -653,6 +663,23 @@ export interface UVBounds {
     uMax: number;
     vMin: number;
     vMax: number;
+}
+
+/** A ray for {@link OcctKernel.castRays}: from `origin` to `origin + direction`. */
+export interface Ray {
+    origin: Vec3;
+    /** The ray's direction, its length the ray's. */
+    direction: Vec3;
+}
+
+/** Where a ray first crosses a shape's faces. */
+export interface RayHit {
+    /** The distance from the ray's origin. */
+    distance: number;
+    /** The crossing. */
+    point: Vec3;
+    /** The position of the face among the shape's faces, as `subShapesIndexed` counts them. */
+    face: number;
 }
 
 /** Principal curvatures at a UV point on a face surface. */

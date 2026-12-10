@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <BRepBuilderAPI_MakeShape.hxx>
+#include <BRepBuilderAPI_ModifyShape.hxx>
 #include <BRepTools_Modifier.hxx>
 #include <DESTEP_Parameters.hxx>
 #include <GeomAbs_JoinType.hxx>
@@ -26,8 +27,11 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS_Shape.hxx>
 #include <UnitsMethods_LengthUnit.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 
+class BRepOffset_MakeOffset;
 class BRepOffsetAPI_MakeThickSolid;
 class BRepOffsetAPI_ThruSections;
 class Bnd_Box;
@@ -136,6 +140,54 @@ void buildThickSolid(BRepOffsetAPI_MakeThickSolid& maker, const TopoDS_Shape& so
 // and no other face lies on it. Throws for a result that is not valid.
 TopoDS_Shape thickSolid(const TopoDS_Shape& solid, const NCollection_List<TopoDS_Shape>& openFaces,
                         double thickness, double tolerance, GeomAbs_JoinType join, const char* op);
+
+// Moves `faces` of `solid` along their outward normals, each by its entry in `distances`, and
+// every other face by `others`. A negative distance moves a face into the material. The faces
+// around a moved face extend or trim to meet it, as BRepOffset_MakeOffset builds it with the
+// Intersection join. A face's distance spreads to the faces tangent to it, so faces of one
+// tangent chain must have the same distance. When no face moves, the result is `solid` with no
+// history. Errors name `op`, and name a face by its entry in `faceIds`.
+class FaceOffset final : public BRepBuilderAPI_MakeShape {
+  public:
+    FaceOffset(const TopoDS_Shape& solid, const std::vector<uint32_t>& faceIds,
+               const std::vector<TopoDS_Shape>& faces, const std::vector<double>& distances,
+               double others, double tolerance, const char* op);
+    ~FaceOffset() override;
+    FaceOffset(const FaceOffset&) = delete;
+    FaceOffset& operator=(const FaceOffset&) = delete;
+
+    const NCollection_List<TopoDS_Shape>& Generated(const TopoDS_Shape& shape) override;
+    const NCollection_List<TopoDS_Shape>& Modified(const TopoDS_Shape& shape) override;
+    bool IsDeleted(const TopoDS_Shape& shape) override;
+
+  private:
+    std::unique_ptr<BRepOffset_MakeOffset> offset_;
+};
+
+// Stretches `shape` at a plane: the part on the `normal` side of the plane through `origin`
+// moves by `distance` along `normal`, and the faces that cross the plane get longer or shorter
+// to stay joined to it. A negative distance removes a slab of that thickness behind the plane.
+// The shape between the plane and its moved copy must be a prism along `normal`: each face there
+// must be a plane parallel to it, a cylinder with its axis along it, or an extrusion along it.
+// The topology does not change, and the history maps each sub-shape to one sub-shape. When
+// `distance` is 0, the result is `shape` with no history.
+//
+// The face form moves `face`, a planar face of `shape`, by `distance` along its outward normal.
+// It cuts at the prism section behind the face that is nearest to it, so everything between
+// the face and that section moves with the face. A negative distance skips a section that is not
+// longer than the distance. Errors name `op`, and name the face `faceId`.
+class Stretch final : public BRepBuilderAPI_ModifyShape {
+  public:
+    Stretch(const TopoDS_Shape& shape, const gp_Pnt& origin, const gp_Vec& normal, double distance,
+            const char* op);
+    Stretch(const TopoDS_Shape& shape, const TopoDS_Shape& face, uint32_t faceId, double distance,
+            const char* op);
+
+    const NCollection_List<TopoDS_Shape>& Modified(const TopoDS_Shape& shape) override;
+
+  private:
+    bool moved_ = false;
+};
 
 // Cuts a round channel along each edge: the solid less everything within `radius` of the
 // edges, as a circle swept along them would cut it. Edges that meet in pairs are swept as one
@@ -568,6 +620,11 @@ class OcctKernel {
     uint32_t shellWithJoin(uint32_t solidId, std::vector<uint32_t> faceIds, double thickness,
                            double tolerance, int joinType);
     uint32_t offsetWithJoin(uint32_t solidId, double distance, double tolerance, int joinType);
+    uint32_t offsetFaces(uint32_t solidId, std::vector<uint32_t> faceIds,
+                         std::vector<double> distances, double others, double tolerance);
+    uint32_t stretch(uint32_t shapeId, double ox, double oy, double oz, double nx, double ny,
+                     double nz, double distance);
+    uint32_t stretchFace(uint32_t shapeId, uint32_t faceId, double distance);
     uint32_t draft(uint32_t shapeId, uint32_t faceId, double angleRad, double dx, double dy,
                    double dz);
     uint32_t draftFaces(uint32_t shapeId, std::vector<uint32_t> faceIds,
@@ -737,6 +794,7 @@ class OcctKernel {
     std::vector<double> surfaceCurvature(uint32_t faceId, double u, double v);
     std::vector<double> getInertia(uint32_t id);
     bool containsPoint(uint32_t id, double x, double y, double z, double tolerance);
+    std::vector<double> castRays(uint32_t id, std::vector<double> rays, double tolerance);
 
     // --- Vertex/Surface query ---
     std::vector<double> vertexPosition(uint32_t vertexId);
@@ -853,6 +911,15 @@ class OcctKernel {
     EvolutionData offsetWithHistoryAndJoin(uint32_t solidId, double distance, double tolerance,
                                            std::vector<int> inputFaceHashes, int hashUpperBound,
                                            int joinType);
+    EvolutionData offsetFacesWithHistory(uint32_t solidId, std::vector<uint32_t> faceIds,
+                                         std::vector<double> distances, double others,
+                                         double tolerance, std::vector<int> inputFaceHashes,
+                                         int hashUpperBound);
+    EvolutionData stretchWithHistory(uint32_t shapeId, double ox, double oy, double oz, double nx,
+                                     double ny, double nz, double distance,
+                                     std::vector<int> inputFaceHashes, int hashUpperBound);
+    EvolutionData stretchFaceWithHistory(uint32_t shapeId, uint32_t faceId, double distance,
+                                         std::vector<int> inputFaceHashes, int hashUpperBound);
     EvolutionData thickenWithHistory(uint32_t shapeId, double thickness, double tolerance,
                                      std::vector<int> inputFaceHashes, int hashUpperBound);
 

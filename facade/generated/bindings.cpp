@@ -195,6 +195,9 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
         .function("offset", &OcctKernel::offset)
         .function("shellWithJoin", &OcctKernel::shellWithJoin)
         .function("offsetWithJoin", &OcctKernel::offsetWithJoin)
+        .function("offsetFaces", &OcctKernel::offsetFaces)
+        .function("stretch", &OcctKernel::stretch)
+        .function("stretchFace", &OcctKernel::stretchFace)
         .function("draft", &OcctKernel::draft)
         .function("draftFaces", &OcctKernel::draftFaces)
         .function("thicken", &OcctKernel::thicken)
@@ -292,6 +295,7 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
         .function("getCenterOfMass", &OcctKernel::getCenterOfMass)
         .function("getInertia", &OcctKernel::getInertia)
         .function("containsPoint", &OcctKernel::containsPoint)
+        .function("castRays", &OcctKernel::castRays)
         .function("getSurfaceCenterOfMass", &OcctKernel::getSurfaceCenterOfMass)
         .function("vertexPosition", &OcctKernel::vertexPosition)
         .function("surfaceType", &OcctKernel::surfaceType)
@@ -408,6 +412,9 @@ EMSCRIPTEN_BINDINGS(occt_wasm) {
         .function("offsetWithHistory", &OcctKernel::offsetWithHistory)
         .function("shellWithHistoryAndJoin", &OcctKernel::shellWithHistoryAndJoin)
         .function("offsetWithHistoryAndJoin", &OcctKernel::offsetWithHistoryAndJoin)
+        .function("offsetFacesWithHistory", &OcctKernel::offsetFacesWithHistory)
+        .function("stretchWithHistory", &OcctKernel::stretchWithHistory)
+        .function("stretchFaceWithHistory", &OcctKernel::stretchFaceWithHistory)
         .function("thickenWithHistory", &OcctKernel::thickenWithHistory)
 
         // tessellate
