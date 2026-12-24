@@ -464,6 +464,21 @@ static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
     const double overlapY = std::min(by1, ty1) - std::max(by0, ty0);
     const double overlapZ = std::min(bz1, tz1) - std::max(bz0, tz0);
     if (overlapX <= tol || overlapY <= tol || overlapZ <= tol) return true;
+    // Fast positive path: a point that lies strictly inside both shapes
+    // proves their interiors overlap. The tool's centre of mass is such a
+    // point for the solid tools that dominate real booleans; compounds
+    // and concave shapes whose centre falls outside fall through to the
+    // common volume check.
+    GProp_GProps toolProps;
+    volumeProperties(tool, toolProps);
+    const gp_Pnt centre = toolProps.CentreOfMass();
+    BRepClass3d_SolidClassifier toolClassifier(tool);
+    toolClassifier.Perform(centre, Precision::Confusion());
+    if (toolClassifier.State() == TopAbs_IN) {
+        BRepClass3d_SolidClassifier baseClassifier(base);
+        baseClassifier.Perform(centre, Precision::Confusion());
+        if (baseClassifier.State() == TopAbs_IN) return false;
+    }
     NCollection_List<TopoDS_Shape> args;
     args.Append(base);
     NCollection_List<TopoDS_Shape> tools;
