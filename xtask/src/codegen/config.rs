@@ -392,12 +392,13 @@ if (toolIds.empty()) {
     return store(get(shapeId));
 }
 const TopoDS_Shape& base = get(shapeId);
+CutBaseProbe baseProbe(base);
 NCollection_List<TopoDS_Shape> args;
 args.Append(base);
 NCollection_List<TopoDS_Shape> tools;
 for (uint32_t tid : toolIds) {
     const TopoDS_Shape& tool = get(tid);
-    if (!cutToolIsEmpty(base, tool)) {
+    if (!cutToolIsEmpty(baseProbe, tool)) {
         tools.Append(tool);
     }
 }
@@ -457,11 +458,15 @@ NCollection_List<TopoDS_Shape> args;
 for (uint32_t id : argIds) args.Append(get(id));
 NCollection_List<TopoDS_Shape> tools;
 if (opCode == 1) {
+    std::vector<std::unique_ptr<CutBaseProbe>> argProbes;
+    for (const TopoDS_Shape& arg : args) {
+        argProbes.push_back(std::make_unique<CutBaseProbe>(arg));
+    }
     for (uint32_t id : toolIds) {
         const TopoDS_Shape& tool = get(id);
         bool overlaps = false;
-        for (const TopoDS_Shape& arg : args) {
-            if (!cutToolIsEmpty(arg, tool)) {
+        for (auto& argProbe : argProbes) {
+            if (!cutToolIsEmpty(*argProbe, tool)) {
                 overlaps = true;
                 break;
             }
@@ -558,7 +563,7 @@ for (size_t i = 0; i < opCodes.size(); i++) {
     bool isLast = (i == opCodes.size() - 1);
     switch (opCodes[i]) {
     case 0: { BRepAlgoAPI_Fuse op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error(\"booleanPipeline: fuse step failed\"); current = op.Shape(); ranAnyStep = true; break; }
-    case 1: { if (cutToolIsEmpty(current, tool)) break; BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error(\"booleanPipeline: cut step failed\"); current = op.Shape(); ranAnyStep = true; break; }
+    case 1: { CutBaseProbe stepProbe(current); if (cutToolIsEmpty(stepProbe, tool)) break; BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error(\"booleanPipeline: cut step failed\"); current = op.Shape(); ranAnyStep = true; break; }
     case 2: { BRepAlgoAPI_Common op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error(\"booleanPipeline: intersect step failed\"); current = op.Shape(); ranAnyStep = true; break; }
     default: throw std::runtime_error(\"booleanPipeline: unknown opCode\");
     }
@@ -6234,7 +6239,8 @@ return evo;",
         setup_code: "\
 const auto& shapeA = get(a);
 const auto& shapeB = get(b);
-if (cutToolIsEmpty(shapeA, shapeB)) {
+CutBaseProbe probe(shapeA);
+if (cutToolIsEmpty(probe, shapeB)) {
     // Regularized cut: the tool's interior misses the base, so the base is
     // returned as-is (original topology, wrapped as a boolean result compound)
     // with an identity history for it and no output for the tool.

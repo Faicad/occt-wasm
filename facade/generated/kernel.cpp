@@ -439,48 +439,89 @@ static void recoverLostFuse(BRepAlgoAPI_BooleanOperation& op,
 /// interiors do not overlap, and OCCT's own boolean can then degenerate on
 /// the boundary contact (dropping a whole solid of a compound, rewriting
 /// faces of the other), so the cut is skipped instead of run.
-static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
-    Bnd_Box baseBox;
+/// Per-base state for the zero-overlap cut test: the base bounding box and
+/// the solid classifier are built once and reused for every tool of a boolean.
+struct CutBaseProbe {
+    const TopoDS_Shape& base;
+    Bnd_Box box;
+    bool boxReady = false;
+    bool boxUsable = false;
+    std::unique_ptr<BRepClass3d_SolidClassifier> classifier;
+    explicit CutBaseProbe(const TopoDS_Shape& baseShape) : base(baseShape) {}
+    bool prepareBox() {
+        if (!boxReady) {
+            boxReady = true;
+            BRepBndLib::Add(base, box);
+            if (!box.IsVoid()) {
+                double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+                box.Get(x0, y0, z0, x1, y1, z1);
+                const double kUnbounded = 1.0e15;
+                boxUsable = std::isfinite(x0) && std::isfinite(y0) && std::isfinite(z0) &&
+                            std::isfinite(x1) && std::isfinite(y1) && std::isfinite(z1) &&
+                            std::abs(x0) < kUnbounded && std::abs(y0) < kUnbounded &&
+                            std::abs(z0) < kUnbounded && std::abs(x1) < kUnbounded &&
+                            std::abs(y1) < kUnbounded && std::abs(z1) < kUnbounded;
+            }
+        }
+        return boxUsable;
+    }
+    bool inside(const gp_Pnt& p) {
+        if (!classifier) {
+            classifier = std::make_unique<BRepClass3d_SolidClassifier>(base);
+        }
+        classifier->Perform(p, Precision::Confusion());
+        return classifier->State() == TopAbs_IN;
+    }
+};
+
+/// True when cutting tool out of the probe base removes nothing: the interiors
+/// of the two shapes do not intersect (they are disjoint, or touch only along
+/// faces, edges or points), so regularized base minus tool is the base itself.
+///
+/// A bounding box separated on any axis settles it cheaply; then a point of the
+/// tool boundary strictly inside the base proves the interiors overlap (the
+/// fast path for real cutters); otherwise the volume of the common shape
+/// decides. That volume is zero exactly when the interiors do not overlap, and
+/// OCCT's own boolean can then degenerate on the boundary contact (dropping a
+/// whole solid of a compound, rewriting faces of the other), so the cut is
+/// skipped instead of run.
+static bool cutToolIsEmpty(CutBaseProbe& probe, const TopoDS_Shape& tool) {
     Bnd_Box toolBox;
-    BRepBndLib::Add(base, baseBox);
     BRepBndLib::Add(tool, toolBox);
-    // A void box means unbounded or empty geometry (half-spaces, infinite
-    // tools): no cheap separation is possible and the cut is not skipped.
-    if (baseBox.IsVoid() || toolBox.IsVoid()) return false;
-    double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
+    if (toolBox.IsVoid()) return false;
     double tx0 = 0, ty0 = 0, tz0 = 0, tx1 = 0, ty1 = 0, tz1 = 0;
-    baseBox.Get(bx0, by0, bz0, bx1, by1, bz1);
     toolBox.Get(tx0, ty0, tz0, tx1, ty1, tz1);
     const double kUnbounded = 1.0e15;
-    auto bounded = [&](double x0, double y0, double z0, double x1, double y1, double z1) {
-        return std::isfinite(x0) && std::isfinite(y0) && std::isfinite(z0) &&
-               std::isfinite(x1) && std::isfinite(y1) && std::isfinite(z1) &&
-               std::abs(x0) < kUnbounded && std::abs(y0) < kUnbounded && std::abs(z0) < kUnbounded &&
-               std::abs(x1) < kUnbounded && std::abs(y1) < kUnbounded && std::abs(z1) < kUnbounded;
-    };
-    if (!bounded(bx0, by0, bz0, bx1, by1, bz1) || !bounded(tx0, ty0, tz0, tx1, ty1, tz1)) return false;
+    const bool toolBounded = std::isfinite(tx0) && std::isfinite(ty0) && std::isfinite(tz0) &&
+                             std::isfinite(tx1) && std::isfinite(ty1) && std::isfinite(tz1) &&
+                             std::abs(tx0) < kUnbounded && std::abs(ty0) < kUnbounded &&
+                             std::abs(tz0) < kUnbounded && std::abs(tx1) < kUnbounded &&
+                             std::abs(ty1) < kUnbounded && std::abs(tz1) < kUnbounded;
+    // A void or unbounded box means half-spaces or infinite geometry: no cheap
+    // separation is possible and the cut is not skipped.
+    if (!toolBounded || !probe.prepareBox()) return false;
+    double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
+    probe.box.Get(bx0, by0, bz0, bx1, by1, bz1);
     const double tol = Precision::Confusion();
     const double overlapX = std::min(bx1, tx1) - std::max(bx0, tx0);
     const double overlapY = std::min(by1, ty1) - std::max(by0, ty0);
     const double overlapZ = std::min(bz1, tz1) - std::max(bz0, tz0);
     if (overlapX <= tol || overlapY <= tol || overlapZ <= tol) return true;
-    // Fast positive path: a point that lies strictly inside both shapes
-    // proves their interiors overlap. The tool's centre of mass is such a
-    // point for the solid tools that dominate real booleans; compounds
-    // and concave shapes whose centre falls outside fall through to the
-    // common volume check.
-    GProp_GProps toolProps;
-    volumeProperties(tool, toolProps);
-    const gp_Pnt centre = toolProps.CentreOfMass();
-    BRepClass3d_SolidClassifier toolClassifier(tool);
-    toolClassifier.Perform(centre, Precision::Confusion());
-    if (toolClassifier.State() == TopAbs_IN) {
-        BRepClass3d_SolidClassifier baseClassifier(base);
-        baseClassifier.Perform(centre, Precision::Confusion());
-        if (baseClassifier.State() == TopAbs_IN) return false;
+    // Fast positive path: a point of the tool boundary strictly inside the
+    // base proves the interiors overlap. Vertices and edge midpoints always
+    // lie on the tool and usually hit on the first sample.
+    for (TopExp_Explorer ex(tool, TopAbs_VERTEX); ex.More(); ex.Next()) {
+        if (probe.inside(BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())))) return false;
+    }
+    for (TopExp_Explorer ex(tool, TopAbs_EDGE); ex.More(); ex.Next()) {
+        double first = 0, last = 0;
+        const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+        Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+        if (curve.IsNull()) continue;
+        if (probe.inside(curve->Value(0.5 * (first + last)))) return false;
     }
     NCollection_List<TopoDS_Shape> args;
-    args.Append(base);
+    args.Append(probe.base);
     NCollection_List<TopoDS_Shape> tools;
     tools.Append(tool);
     BRepAlgoAPI_Common common;
@@ -494,7 +535,7 @@ static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
     volumeProperties(common.Shape(), commonProps);
     const double commonVolume = std::abs(commonProps.Mass());
     GProp_GProps baseProps;
-    volumeProperties(base, baseProps);
+    volumeProperties(probe.base, baseProps);
     const double baseVolume = std::abs(baseProps.Mass());
     // Relative to the base's own volume, so a large base does not admit a
     // real cut and a tiny base is not judged by an absolute constant.
@@ -1841,7 +1882,8 @@ uint32_t OcctKernel::fuse(uint32_t a, uint32_t b) {
 
 uint32_t OcctKernel::cut(uint32_t a, uint32_t b) {
     try {
-        if (cutToolIsEmpty(get(a), get(b))) return store(noOpCutShape(get(a)));
+        CutBaseProbe probe(get(a));
+        if (cutToolIsEmpty(probe, get(b))) return store(noOpCutShape(get(a)));
         BRepAlgoAPI_Cut op;
         buildBoolean(op, get(a), get(b));
         if (!op.IsDone() || op.HasErrors()) {
@@ -1973,12 +2015,13 @@ uint32_t OcctKernel::cutAll(uint32_t shapeId, std::vector<uint32_t> toolIds) {
             return store(get(shapeId));
         }
         const TopoDS_Shape& base = get(shapeId);
+        CutBaseProbe baseProbe(base);
         NCollection_List<TopoDS_Shape> args;
         args.Append(base);
         NCollection_List<TopoDS_Shape> tools;
         for (uint32_t tid : toolIds) {
             const TopoDS_Shape& tool = get(tid);
-            if (!cutToolIsEmpty(base, tool)) {
+            if (!cutToolIsEmpty(baseProbe, tool)) {
                 tools.Append(tool);
             }
         }
@@ -2019,11 +2062,15 @@ EvolutionData OcctKernel::booleanOp(int opCode, std::vector<uint32_t> argIds, st
         for (uint32_t id : argIds) args.Append(get(id));
         NCollection_List<TopoDS_Shape> tools;
         if (opCode == 1) {
+            std::vector<std::unique_ptr<CutBaseProbe>> argProbes;
+            for (const TopoDS_Shape& arg : args) {
+                argProbes.push_back(std::make_unique<CutBaseProbe>(arg));
+            }
             for (uint32_t id : toolIds) {
                 const TopoDS_Shape& tool = get(id);
                 bool overlaps = false;
-                for (const TopoDS_Shape& arg : args) {
-                    if (!cutToolIsEmpty(arg, tool)) {
+                for (auto& argProbe : argProbes) {
+                    if (!cutToolIsEmpty(*argProbe, tool)) {
                         overlaps = true;
                         break;
                     }
@@ -2107,7 +2154,7 @@ uint32_t OcctKernel::booleanPipeline(uint32_t baseId, std::vector<int> opCodes, 
             bool isLast = (i == opCodes.size() - 1);
             switch (opCodes[i]) {
             case 0: { BRepAlgoAPI_Fuse op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: fuse step failed"); current = op.Shape(); ranAnyStep = true; break; }
-            case 1: { if (cutToolIsEmpty(current, tool)) break; BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: cut step failed"); current = op.Shape(); ranAnyStep = true; break; }
+            case 1: { CutBaseProbe stepProbe(current); if (cutToolIsEmpty(stepProbe, tool)) break; BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: cut step failed"); current = op.Shape(); ranAnyStep = true; break; }
             case 2: { BRepAlgoAPI_Common op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: intersect step failed"); current = op.Shape(); ranAnyStep = true; break; }
             default: throw std::runtime_error("booleanPipeline: unknown opCode");
             }
@@ -6188,7 +6235,8 @@ EvolutionData OcctKernel::cutWithHistory(uint32_t a, uint32_t b, std::vector<int
     try {
         const auto& shapeA = get(a);
         const auto& shapeB = get(b);
-        if (cutToolIsEmpty(shapeA, shapeB)) {
+        CutBaseProbe probe(shapeA);
+        if (cutToolIsEmpty(probe, shapeB)) {
             // Regularized cut: the tool's interior misses the base, so the base is
             // returned as-is (original topology, wrapped as a boolean result compound)
             // with an identity history for it and no output for the tool.
