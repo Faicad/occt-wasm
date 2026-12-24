@@ -307,6 +307,10 @@ fn collect_includes(methods: &[&MethodSpec]) -> BTreeSet<String> {
 
     // Always-needed headers.
     includes.insert("Standard_Failure.hxx".to_owned());
+    // CutBaseProbe samples vertices (BRep_Tool::Pnt) and edges.
+    includes.insert("TopoDS.hxx".to_owned());
+    includes.insert("TopoDS_Vertex.hxx".to_owned());
+    includes.insert("BRep_Tool.hxx".to_owned());
 
     if methods
         .iter()
