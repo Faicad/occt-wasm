@@ -430,6 +430,53 @@ static void recoverLostFuse(BRepAlgoAPI_BooleanOperation& op,
     }
 }
 
+/// True when cutting `tool` out of `base` removes nothing: the interiors of
+/// the two shapes do not intersect (they are disjoint, or touch only along
+/// faces, edges or points), so regularized `base \ tool` is `base` itself.
+///
+/// A bounding box separated on any axis settles it cheaply; otherwise the
+/// volume of the common shape decides. That volume is zero exactly when the
+/// interiors do not overlap, and OCCT's own boolean can then degenerate on
+/// the boundary contact (dropping a whole solid of a compound, rewriting
+/// faces of the other), so the cut is skipped instead of run.
+static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
+    Bnd_Box baseBox;
+    Bnd_Box toolBox;
+    BRepBndLib::Add(base, baseBox);
+    BRepBndLib::Add(tool, toolBox);
+    if (baseBox.IsVoid() || toolBox.IsVoid()) return true;
+    double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
+    double tx0 = 0, ty0 = 0, tz0 = 0, tx1 = 0, ty1 = 0, tz1 = 0;
+    baseBox.Get(bx0, by0, bz0, bx1, by1, bz1);
+    toolBox.Get(tx0, ty0, tz0, tx1, ty1, tz1);
+    const double tol = Precision::Confusion();
+    const double overlapX = std::min(bx1, tx1) - std::max(bx0, tx0);
+    const double overlapY = std::min(by1, ty1) - std::max(by0, ty0);
+    const double overlapZ = std::min(bz1, tz1) - std::max(bz0, tz0);
+    if (overlapX <= tol || overlapY <= tol || overlapZ <= tol) return true;
+    NCollection_List<TopoDS_Shape> args;
+    args.Append(base);
+    NCollection_List<TopoDS_Shape> tools;
+    tools.Append(tool);
+    BRepAlgoAPI_Common common;
+    common.SetArguments(args);
+    common.SetTools(tools);
+    common.SetRunParallel(true);
+    common.SetUseOBB(true);
+    common.Build();
+    if (!common.IsDone() || common.HasErrors()) return false;
+    GProp_GProps commonProps;
+    volumeProperties(common.Shape(), commonProps);
+    const double commonVolume = std::abs(commonProps.Mass());
+    GProp_GProps baseProps;
+    volumeProperties(base, baseProps);
+    const double baseVolume = std::abs(baseProps.Mass());
+    // Relative to the base's own volume, so a large base does not admit a
+    // real cut and a tiny base is not judged by an absolute constant.
+    const double volumeTolerance = 1.0e-12 * std::max(1.0, baseVolume);
+    return commonVolume <= volumeTolerance;
+}
+
 /// `<op>: operation failed`, plus the caller's ids of the edges that lie on a
 /// contour OCCT could not build: ` [faulty edges: 3,7]`. brepjs parses this
 /// suffix to point at the failing edges, so keep its shape.
@@ -1238,6 +1285,92 @@ static EvolutionData buildEvolution(BRepBuilderAPI_MakeShape& maker, uint32_t re
     return evo;
 }
 
+/// Append the history of an input the operation left untouched: every tracked
+/// face and every edge maps to itself at the same position in `result`.
+static void appendUnchangedEvolution(EvolutionData& evo, const TopoDS_Shape& inputShape,
+                                     TopologyIndex& result,
+                                     const std::unordered_set<int>& tracked,
+                                     int hashUpperBound) {
+    if (hashUpperBound <= 0) {
+        throw std::runtime_error("hashUpperBound must be positive");
+    }
+    auto hashShape = [&](const TopoDS_Shape& s) -> int {
+        return static_cast<int>(TopTools_ShapeMapHasher{}(s) % static_cast<size_t>(hashUpperBound));
+    };
+    const int input = static_cast<int>(evo.inputShapes.size() / 3);
+    TopologyIndex inputIndex(inputShape);
+    const TopologyIndex::Map& faces = inputIndex.of(TopAbs_FACE);
+    const TopologyIndex::Map& edges = inputIndex.of(TopAbs_EDGE);
+    evo.inputShapes.push_back(hashShape(inputShape));
+    evo.inputShapes.push_back(faces.Extent());
+    evo.inputShapes.push_back(edges.Extent());
+    evo.resultCounts = {result.count(TopAbs_FACE), result.count(TopAbs_EDGE)};
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const auto& face = faces.FindKey(i);
+        const int hash = hashShape(face);
+        if (tracked.count(hash) == 0) continue;
+        const int at = result.positionOf(face);
+        if (at < 0) continue;
+        evo.modified.push_back(hash);
+        evo.modified.push_back(1);
+        evo.modified.push_back(hashShape(result.of(TopAbs_FACE).FindKey(at + 1)));
+        evo.modifiedIndexed.push_back(input);
+        evo.modifiedIndexed.push_back(i - 1);
+        evo.modifiedIndexed.push_back(1);
+        evo.modifiedIndexed.push_back(static_cast<int>(TopAbs_FACE));
+        evo.modifiedIndexed.push_back(at);
+    }
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const auto& edge = edges.FindKey(i);
+        const int hash = hashShape(edge);
+        const int at = result.positionOf(edge);
+        if (at < 0) continue;
+        evo.edgeModified.push_back(hash);
+        evo.edgeModified.push_back(1);
+        evo.edgeModified.push_back(hashShape(result.of(TopAbs_EDGE).FindKey(at + 1)));
+        evo.edgeModifiedIndexed.push_back(input);
+        evo.edgeModifiedIndexed.push_back(i - 1);
+        evo.edgeModifiedIndexed.push_back(1);
+        evo.edgeModifiedIndexed.push_back(static_cast<int>(TopAbs_EDGE));
+        evo.edgeModifiedIndexed.push_back(at);
+    }
+}
+
+/// Append an input that contributes nothing to `result` (a cut tool with no
+/// interior overlap): its header is kept and its tracked faces and all edges
+/// are reported deleted.
+static void appendAbsentEvolution(EvolutionData& evo, const TopoDS_Shape& inputShape,
+                                  TopologyIndex& result,
+                                  const std::unordered_set<int>& tracked,
+                                  int hashUpperBound) {
+    if (hashUpperBound <= 0) {
+        throw std::runtime_error("hashUpperBound must be positive");
+    }
+    auto hashShape = [&](const TopoDS_Shape& s) -> int {
+        return static_cast<int>(TopTools_ShapeMapHasher{}(s) % static_cast<size_t>(hashUpperBound));
+    };
+    const int input = static_cast<int>(evo.inputShapes.size() / 3);
+    TopologyIndex inputIndex(inputShape);
+    const TopologyIndex::Map& faces = inputIndex.of(TopAbs_FACE);
+    const TopologyIndex::Map& edges = inputIndex.of(TopAbs_EDGE);
+    evo.inputShapes.push_back(hashShape(inputShape));
+    evo.inputShapes.push_back(faces.Extent());
+    evo.inputShapes.push_back(edges.Extent());
+    evo.resultCounts = {result.count(TopAbs_FACE), result.count(TopAbs_EDGE)};
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const int hash = hashShape(faces.FindKey(i));
+        if (tracked.count(hash) == 0) continue;
+        evo.deleted.push_back(hash);
+        evo.deletedIndexed.push_back(input);
+        evo.deletedIndexed.push_back(i - 1);
+    }
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        evo.edgeDeleted.push_back(hashShape(edges.FindKey(i)));
+        evo.edgeDeletedIndexed.push_back(input);
+        evo.edgeDeletedIndexed.push_back(i - 1);
+    }
+}
+
 /// The controls `sweepFull` and `sweepWithHistory` share. 0 or null leaves a control
 /// at OCCT's default.
 struct SweepSetup {
@@ -1671,6 +1804,7 @@ uint32_t OcctKernel::fuse(uint32_t a, uint32_t b) {
 
 uint32_t OcctKernel::cut(uint32_t a, uint32_t b) {
     try {
+        if (cutToolIsEmpty(get(a), get(b))) return store(get(a));
         BRepAlgoAPI_Cut op;
         buildBoolean(op, get(a), get(b));
         if (!op.IsDone() || op.HasErrors()) {
@@ -1801,11 +1935,18 @@ uint32_t OcctKernel::cutAll(uint32_t shapeId, std::vector<uint32_t> toolIds) {
         if (toolIds.empty()) {
             return store(get(shapeId));
         }
+        const TopoDS_Shape& base = get(shapeId);
         NCollection_List<TopoDS_Shape> args;
-        args.Append(get(shapeId));
+        args.Append(base);
         NCollection_List<TopoDS_Shape> tools;
         for (uint32_t tid : toolIds) {
-            tools.Append(get(tid));
+            const TopoDS_Shape& tool = get(tid);
+            if (!cutToolIsEmpty(base, tool)) {
+                tools.Append(tool);
+            }
+        }
+        if (tools.IsEmpty()) {
+            return store(base);
         }
         BRepAlgoAPI_Cut cutter;
         cutter.SetArguments(args);
@@ -1840,7 +1981,36 @@ EvolutionData OcctKernel::booleanOp(int opCode, std::vector<uint32_t> argIds, st
         NCollection_List<TopoDS_Shape> args;
         for (uint32_t id : argIds) args.Append(get(id));
         NCollection_List<TopoDS_Shape> tools;
-        for (uint32_t id : toolIds) tools.Append(get(id));
+        if (opCode == 1) {
+            for (uint32_t id : toolIds) {
+                const TopoDS_Shape& tool = get(id);
+                bool overlaps = false;
+                for (const TopoDS_Shape& arg : args) {
+                    if (!cutToolIsEmpty(arg, tool)) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (overlaps) tools.Append(tool);
+            }
+            if (tools.IsEmpty() && argIds.size() == 1) {
+                const TopoDS_Shape& base = get(argIds[0]);
+                EvolutionData noop;
+                noop.resultId = store(base);
+                if (hashUpperBound > 0) {
+                    std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
+                    TopologyIndex positions(base);
+                    appendUnchangedEvolution(noop, base, positions, tracked, hashUpperBound);
+                    for (uint32_t id : toolIds) appendAbsentEvolution(noop, get(id), positions, tracked, hashUpperBound);
+                }
+                return noop;
+            }
+            if (tools.IsEmpty()) {
+                for (uint32_t id : toolIds) tools.Append(get(id));
+            }
+        } else {
+            for (uint32_t id : toolIds) tools.Append(get(id));
+        }
         op->SetArguments(args);
         op->SetTools(tools);
         switch (glue) {
@@ -1893,16 +2063,17 @@ uint32_t OcctKernel::booleanPipeline(uint32_t baseId, std::vector<int> opCodes, 
             throw std::runtime_error("booleanPipeline: opCodes and toolIds must have same length");
         }
         TopoDS_Shape current = get(baseId);
+        bool ranAnyStep = false;
         for (size_t i = 0; i < opCodes.size(); i++) {
             const auto& tool = get(toolIds[i]);
             bool isLast = (i == opCodes.size() - 1);
             switch (opCodes[i]) {
-            case 0: { BRepAlgoAPI_Fuse op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: fuse step failed"); current = op.Shape(); break; }
-            case 1: { BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: cut step failed"); current = op.Shape(); break; }
-            case 2: { BRepAlgoAPI_Common op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: intersect step failed"); current = op.Shape(); break; }
+            case 0: { BRepAlgoAPI_Fuse op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: fuse step failed"); current = op.Shape(); ranAnyStep = true; break; }
+            case 1: { if (cutToolIsEmpty(current, tool)) break; BRepAlgoAPI_Cut op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: cut step failed"); current = op.Shape(); ranAnyStep = true; break; }
+            case 2: { BRepAlgoAPI_Common op; buildBoolean(op, current, tool); if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("booleanPipeline: intersect step failed"); current = op.Shape(); ranAnyStep = true; break; }
             default: throw std::runtime_error("booleanPipeline: unknown opCode");
             }
-            if (isLast) {
+            if (isLast && ranAnyStep) {
                 current = unifyCopy(current, {}, nullptr);
             }
         }
@@ -5979,6 +6150,19 @@ EvolutionData OcctKernel::cutWithHistory(uint32_t a, uint32_t b, std::vector<int
     try {
         const auto& shapeA = get(a);
         const auto& shapeB = get(b);
+        if (cutToolIsEmpty(shapeA, shapeB)) {
+            // Regularized cut: the tool's interior misses the base, so the base is
+            // returned as-is (original topology) with an identity history for it and
+            // no output for the tool.
+            uint32_t resultId = store(shapeA);
+            EvolutionData evo;
+            evo.resultId = resultId;
+            std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
+            TopologyIndex positions(shapeA);
+            appendUnchangedEvolution(evo, shapeA, positions, tracked, hashUpperBound);
+            appendAbsentEvolution(evo, shapeB, positions, tracked, hashUpperBound);
+            return evo;
+        }
         BRepAlgoAPI_Cut op;
         buildBoolean(op, shapeA, shapeB);
         if (!op.IsDone() || op.HasErrors()) {
