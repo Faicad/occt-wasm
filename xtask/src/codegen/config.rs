@@ -402,7 +402,7 @@ for (uint32_t tid : toolIds) {
     }
 }
 if (tools.IsEmpty()) {
-    return store(base);
+    return store(noOpCutShape(base));
 }
 BRepAlgoAPI_Cut cutter;
 cutter.SetArguments(args);
@@ -470,11 +470,12 @@ if (opCode == 1) {
     }
     if (tools.IsEmpty() && argIds.size() == 1) {
         const TopoDS_Shape& base = get(argIds[0]);
+        TopoDS_Shape noopShape = noOpCutShape(base);
         EvolutionData noop;
-        noop.resultId = store(base);
+        noop.resultId = store(noopShape);
         if (hashUpperBound > 0) {
             std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
-            TopologyIndex positions(base);
+            TopologyIndex positions(noopShape);
             appendUnchangedEvolution(noop, base, positions, tracked, hashUpperBound);
             for (uint32_t id : toolIds) appendAbsentEvolution(noop, get(id), positions, tracked, hashUpperBound);
         }
@@ -6235,13 +6236,14 @@ const auto& shapeA = get(a);
 const auto& shapeB = get(b);
 if (cutToolIsEmpty(shapeA, shapeB)) {
     // Regularized cut: the tool's interior misses the base, so the base is
-    // returned as-is (original topology) with an identity history for it and
-    // no output for the tool.
-    uint32_t resultId = store(shapeA);
+    // returned as-is (original topology, wrapped as a boolean result compound)
+    // with an identity history for it and no output for the tool.
+    TopoDS_Shape noopShape = noOpCutShape(shapeA);
+    uint32_t resultId = store(noopShape);
     EvolutionData evo;
     evo.resultId = resultId;
     std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
-    TopologyIndex positions(shapeA);
+    TopologyIndex positions(noopShape);
     appendUnchangedEvolution(evo, shapeA, positions, tracked, hashUpperBound);
     appendAbsentEvolution(evo, shapeB, positions, tracked, hashUpperBound);
     return evo;

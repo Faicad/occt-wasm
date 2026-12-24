@@ -85,7 +85,7 @@ fn emit_boolean_op(buf: &mut String, spec: &MethodSpec) {
         // leaves the base untouched, with its original topology.
         let _ = writeln!(
             buf,
-            "        if (cutToolIsEmpty(get(a), get(b))) return store(get(a));"
+            "        if (cutToolIsEmpty(get(a), get(b))) return store(noOpCutShape(get(a)));"
         );
     }
     let _ = writeln!(buf, "        {cls} op;");
@@ -786,11 +786,21 @@ fn emit_helper_functions(buf: &mut String, methods: &[&MethodSpec]) {
             "    Bnd_Box toolBox;",
             "    BRepBndLib::Add(base, baseBox);",
             "    BRepBndLib::Add(tool, toolBox);",
-            "    if (baseBox.IsVoid() || toolBox.IsVoid()) return true;",
+            "    // A void box means unbounded or empty geometry (half-spaces, infinite",
+            "    // tools): no cheap separation is possible and the cut is not skipped.",
+            "    if (baseBox.IsVoid() || toolBox.IsVoid()) return false;",
             "    double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;",
             "    double tx0 = 0, ty0 = 0, tz0 = 0, tx1 = 0, ty1 = 0, tz1 = 0;",
             "    baseBox.Get(bx0, by0, bz0, bx1, by1, bz1);",
             "    toolBox.Get(tx0, ty0, tz0, tx1, ty1, tz1);",
+            "    const double kUnbounded = 1.0e15;",
+            "    auto bounded = [&](double x0, double y0, double z0, double x1, double y1, double z1) {",
+            "        return std::isfinite(x0) && std::isfinite(y0) && std::isfinite(z0) &&",
+            "               std::isfinite(x1) && std::isfinite(y1) && std::isfinite(z1) &&",
+            "               std::abs(x0) < kUnbounded && std::abs(y0) < kUnbounded && std::abs(z0) < kUnbounded &&",
+            "               std::abs(x1) < kUnbounded && std::abs(y1) < kUnbounded && std::abs(z1) < kUnbounded;",
+            "    };",
+            "    if (!bounded(bx0, by0, bz0, bx1, by1, bz1) || !bounded(tx0, ty0, tz0, tx1, ty1, tz1)) return false;",
             "    const double tol = Precision::Confusion();",
             "    const double overlapX = std::min(bx1, tx1) - std::max(bx0, tx0);",
             "    const double overlapY = std::min(by1, ty1) - std::max(by0, ty0);",
@@ -817,6 +827,18 @@ fn emit_helper_functions(buf: &mut String, methods: &[&MethodSpec]) {
             "    // real cut and a tiny base is not judged by an absolute constant.",
             "    const double volumeTolerance = 1.0e-12 * std::max(1.0, baseVolume);",
             "    return commonVolume <= volumeTolerance;",
+            "}",
+            "",
+            "/// Result shape of a no-op cut: boolean results are compounds, so a base",
+            "/// that is not already a compound is wrapped in one (sharing its sub-shapes,",
+            "/// no copy, no reordering).",
+            "static TopoDS_Shape noOpCutShape(const TopoDS_Shape& base) {",
+            "    if (base.ShapeType() == TopAbs_COMPOUND) return base;",
+            "    TopoDS_Compound compound;",
+            "    BRep_Builder builder;",
+            "    builder.MakeCompound(compound);",
+            "    builder.Add(compound, base);",
+            "    return compound;",
             "}",
         ] {
             let _ = writeln!(buf, "{line}");

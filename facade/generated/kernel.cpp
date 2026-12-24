@@ -444,11 +444,21 @@ static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
     Bnd_Box toolBox;
     BRepBndLib::Add(base, baseBox);
     BRepBndLib::Add(tool, toolBox);
-    if (baseBox.IsVoid() || toolBox.IsVoid()) return true;
+    // A void box means unbounded or empty geometry (half-spaces, infinite
+    // tools): no cheap separation is possible and the cut is not skipped.
+    if (baseBox.IsVoid() || toolBox.IsVoid()) return false;
     double bx0 = 0, by0 = 0, bz0 = 0, bx1 = 0, by1 = 0, bz1 = 0;
     double tx0 = 0, ty0 = 0, tz0 = 0, tx1 = 0, ty1 = 0, tz1 = 0;
     baseBox.Get(bx0, by0, bz0, bx1, by1, bz1);
     toolBox.Get(tx0, ty0, tz0, tx1, ty1, tz1);
+    const double kUnbounded = 1.0e15;
+    auto bounded = [&](double x0, double y0, double z0, double x1, double y1, double z1) {
+        return std::isfinite(x0) && std::isfinite(y0) && std::isfinite(z0) &&
+               std::isfinite(x1) && std::isfinite(y1) && std::isfinite(z1) &&
+               std::abs(x0) < kUnbounded && std::abs(y0) < kUnbounded && std::abs(z0) < kUnbounded &&
+               std::abs(x1) < kUnbounded && std::abs(y1) < kUnbounded && std::abs(z1) < kUnbounded;
+    };
+    if (!bounded(bx0, by0, bz0, bx1, by1, bz1) || !bounded(tx0, ty0, tz0, tx1, ty1, tz1)) return false;
     const double tol = Precision::Confusion();
     const double overlapX = std::min(bx1, tx1) - std::max(bx0, tx0);
     const double overlapY = std::min(by1, ty1) - std::max(by0, ty0);
@@ -475,6 +485,18 @@ static bool cutToolIsEmpty(const TopoDS_Shape& base, const TopoDS_Shape& tool) {
     // real cut and a tiny base is not judged by an absolute constant.
     const double volumeTolerance = 1.0e-12 * std::max(1.0, baseVolume);
     return commonVolume <= volumeTolerance;
+}
+
+/// Result shape of a no-op cut: boolean results are compounds, so a base
+/// that is not already a compound is wrapped in one (sharing its sub-shapes,
+/// no copy, no reordering).
+static TopoDS_Shape noOpCutShape(const TopoDS_Shape& base) {
+    if (base.ShapeType() == TopAbs_COMPOUND) return base;
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    builder.Add(compound, base);
+    return compound;
 }
 
 /// `<op>: operation failed`, plus the caller's ids of the edges that lie on a
@@ -1804,7 +1826,7 @@ uint32_t OcctKernel::fuse(uint32_t a, uint32_t b) {
 
 uint32_t OcctKernel::cut(uint32_t a, uint32_t b) {
     try {
-        if (cutToolIsEmpty(get(a), get(b))) return store(get(a));
+        if (cutToolIsEmpty(get(a), get(b))) return store(noOpCutShape(get(a)));
         BRepAlgoAPI_Cut op;
         buildBoolean(op, get(a), get(b));
         if (!op.IsDone() || op.HasErrors()) {
@@ -1946,7 +1968,7 @@ uint32_t OcctKernel::cutAll(uint32_t shapeId, std::vector<uint32_t> toolIds) {
             }
         }
         if (tools.IsEmpty()) {
-            return store(base);
+            return store(noOpCutShape(base));
         }
         BRepAlgoAPI_Cut cutter;
         cutter.SetArguments(args);
@@ -1995,11 +2017,12 @@ EvolutionData OcctKernel::booleanOp(int opCode, std::vector<uint32_t> argIds, st
             }
             if (tools.IsEmpty() && argIds.size() == 1) {
                 const TopoDS_Shape& base = get(argIds[0]);
+                TopoDS_Shape noopShape = noOpCutShape(base);
                 EvolutionData noop;
-                noop.resultId = store(base);
+                noop.resultId = store(noopShape);
                 if (hashUpperBound > 0) {
                     std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
-                    TopologyIndex positions(base);
+                    TopologyIndex positions(noopShape);
                     appendUnchangedEvolution(noop, base, positions, tracked, hashUpperBound);
                     for (uint32_t id : toolIds) appendAbsentEvolution(noop, get(id), positions, tracked, hashUpperBound);
                 }
@@ -6152,13 +6175,14 @@ EvolutionData OcctKernel::cutWithHistory(uint32_t a, uint32_t b, std::vector<int
         const auto& shapeB = get(b);
         if (cutToolIsEmpty(shapeA, shapeB)) {
             // Regularized cut: the tool's interior misses the base, so the base is
-            // returned as-is (original topology) with an identity history for it and
-            // no output for the tool.
-            uint32_t resultId = store(shapeA);
+            // returned as-is (original topology, wrapped as a boolean result compound)
+            // with an identity history for it and no output for the tool.
+            TopoDS_Shape noopShape = noOpCutShape(shapeA);
+            uint32_t resultId = store(noopShape);
             EvolutionData evo;
             evo.resultId = resultId;
             std::unordered_set<int> tracked(inputFaceHashes.begin(), inputFaceHashes.end());
-            TopologyIndex positions(shapeA);
+            TopologyIndex positions(noopShape);
             appendUnchangedEvolution(evo, shapeA, positions, tracked, hashUpperBound);
             appendAbsentEvolution(evo, shapeB, positions, tracked, hashUpperBound);
             return evo;

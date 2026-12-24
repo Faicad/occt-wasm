@@ -59,7 +59,7 @@ describe("regularized cut", () => {
     it("still cuts a shallow penetration instead of treating it as contact", () => {
         const base = kernel.makeBox(10, 10, 10);
         // The tool's bottom sits 0.005 mm below the top face.
-        const tool = kernel.translate(kernel.makeBox(5, 5, 5), 2.5, 2.5, 10 - 5 + 0.005);
+        const tool = kernel.translate(kernel.makeBox(5, 5, 5), 2.5, 2.5, 10 - 0.005);
         const out = kernel.cut(base, tool);
         expect(volume(out)).toBeCloseTo(10 * 10 * 10 - 5 * 5 * 0.005, 6);
     });
@@ -124,6 +124,6 @@ describe("regularized cut", () => {
 
         const through = kernel.translate(kernel.makeBox(4, 30, 30), 8, -5, -5);
         const cut = kernel.booleanPipeline(base, [Cut], [through]);
-        expect(volume(cut)).toBeCloseTo(4000 - 4 * 10 * 10, 6);
+        expect(volume(cut)).toBeCloseTo(4000 - 4 * 20 * 10, 6);
     });
 });
