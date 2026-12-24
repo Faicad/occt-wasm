@@ -560,6 +560,36 @@ return store(splitter.Shape());",
         category: "booleans",
         return_type: ReturnType::ShapeId,
     },
+    MethodSpec {
+        name: "splitWithFuzzy",
+        kind: MethodKind::CustomBody,
+        params: &[
+            FacadeParam::ShapeId("shapeId"),
+            FacadeParam::VectorShapeIds("toolIds"),
+            FacadeParam::Double("fuzzy"),
+        ],
+        occt_class: "",
+        ctor_args: "",
+        setup_code: "\
+NCollection_List<TopoDS_Shape> args;
+args.Append(get(shapeId));
+NCollection_List<TopoDS_Shape> tools;
+for (uint32_t tid : toolIds) {
+    tools.Append(get(tid));
+}
+BRepAlgoAPI_Splitter splitter;
+splitter.SetArguments(args);
+splitter.SetTools(tools);
+splitter.SetFuzzyValue(fuzzy);
+splitter.Build();
+if (!splitter.IsDone() || splitter.HasErrors()) {
+    throw std::runtime_error(\"splitWithFuzzy: operation failed\");
+}
+return store(splitter.Shape());",
+        includes: &["BRepAlgoAPI_Splitter.hxx", "NCollection_List.hxx", "TopoDS_Shape.hxx"],
+        category: "booleans",
+        return_type: ReturnType::ShapeId,
+    },
     // ── Modeling ────────────────────────────────────────────────────
     MethodSpec {
         name: "extrude",

@@ -508,6 +508,19 @@ export class OcctKernel {
     }
 
     /**
+     * Split a shape with BOPAlgo fuzzy tolerance (`SetFuzzyValue`): nearly
+     * coincident geometry within `fuzzy` is merged.
+     * @returns A compound of the split fragments
+     * @throws OcctError */
+    splitWithFuzzy(shape: ShapeHandle, tools: ShapeHandle[], fuzzy: number): ShapeHandle {
+        return wrap("splitWithFuzzy", () => {
+            return this.#withU32(tools, (vec) =>
+                handle(this.#raw.splitWithFuzzy(shape, vec, fuzzy)),
+            );
+        });
+    }
+
+    /**
      * General-fuse cell selection: the union of all regions covered by two or
      * more of the inputs. Unlike {@link fuseAll} (which keeps every cell), this
      * keeps only the overlap regions via BOPAlgo_CellsBuilder.

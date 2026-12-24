@@ -1933,6 +1933,28 @@ uint32_t OcctKernel::split(uint32_t shapeId, std::vector<uint32_t> toolIds) {
     }
 }
 
+uint32_t OcctKernel::splitWithFuzzy(uint32_t shapeId, std::vector<uint32_t> toolIds, double fuzzy) {
+    try {
+        NCollection_List<TopoDS_Shape> args;
+        args.Append(get(shapeId));
+        NCollection_List<TopoDS_Shape> tools;
+        for (uint32_t tid : toolIds) {
+            tools.Append(get(tid));
+        }
+        BRepAlgoAPI_Splitter splitter;
+        splitter.SetArguments(args);
+        splitter.SetTools(tools);
+        splitter.SetFuzzyValue(fuzzy);
+        splitter.Build();
+        if (!splitter.IsDone() || splitter.HasErrors()) {
+            throw std::runtime_error("splitWithFuzzy: operation failed");
+        }
+        return store(splitter.Shape());
+    } catch (const Standard_Failure& e) {
+        throw std::runtime_error(failureMessage("splitWithFuzzy", e));
+    }
+}
+
 // === modeling ===
 
 uint32_t OcctKernel::extrude(uint32_t shapeId, double dx, double dy, double dz) {
