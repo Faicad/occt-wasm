@@ -671,6 +671,18 @@ export interface BooleanOpOptions {
     hashUpperBound?: number;
 }
 
+/** Options for {@link OcctKernel.splitWithOptions}. Both are off by default. */
+export interface SplitOptions {
+    /** Fuzzy tolerance in model units; nearly coincident geometry within it is merged. */
+    fuzzy?: number;
+    /**
+     * Keep every piece derived from the shape, including degenerate /
+     * lower-dimensional ones, in FreeCAD childShapes order (general fuse path).
+     * Off: plain BOPAlgo_Splitter, which drops those pieces.
+     */
+    keepDegenerate?: boolean;
+}
+
 /** UV parameter bounds of a face surface. */
 export interface UVBounds {
     uMin: number;
@@ -1061,7 +1073,7 @@ function parseFaultyEdges(message: string): ShapeHandle[] | undefined {
 }
 
 /** Operation categories used to infer error codes from context. */
-const BOOLEAN_OPS = new Set(["fuse", "cut", "common", "intersect", "section", "sectionPlane", "fuseAll", "cutAll", "split", "booleanPipeline", "fuseWithHistory", "cutWithHistory", "intersectWithHistory"]);
+const BOOLEAN_OPS = new Set(["fuse", "cut", "common", "intersect", "section", "sectionPlane", "fuseAll", "cutAll", "split", "splitWithOptions", "booleanPipeline", "fuseWithHistory", "cutWithHistory", "intersectWithHistory"]);
 const TESSELLATION_OPS = new Set(["tessellate", "wireframe", "meshShape", "meshBatch"]);
 const IO_OPS = new Set(["importStep", "exportStep", "importStl", "exportStl", "toBREP", "fromBREP", "toBREPBinary", "fromBREPBinary", "xcafExportSTEP", "xcafImportSTEP", "xcafExportGLTF", "xcafExportGLB", "xcafExportGLBWithOptions"]);
 const HEALING_OPS = new Set(["fixShape", "unifySameDomain", "unifySameDomainWithHistory", "healSolid", "healFace", "healWire", "fixFaceOrientations", "removeDegenerateEdges", "fixWireOnFace", "buildCurves3d"]);

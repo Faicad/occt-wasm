@@ -9,6 +9,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
+#include <BRepAlgoAPI_BuilderAlgo.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
@@ -1930,6 +1931,71 @@ uint32_t OcctKernel::split(uint32_t shapeId, std::vector<uint32_t> toolIds) {
         return store(splitter.Shape());
     } catch (const Standard_Failure& e) {
         throw std::runtime_error(failureMessage("split", e));
+    }
+}
+
+uint32_t OcctKernel::splitWithOptions(uint32_t shapeId, std::vector<uint32_t> toolIds, double fuzzy, bool keepDegenerate) {
+    try {
+        const TopoDS_Shape& base = get(shapeId);
+        if (toolIds.empty()) {
+            return store(base);
+        }
+        if (!keepDegenerate) {
+            NCollection_List<TopoDS_Shape> args;
+            args.Append(base);
+            NCollection_List<TopoDS_Shape> tools;
+            for (uint32_t tid : toolIds) {
+                tools.Append(get(tid));
+            }
+            BRepAlgoAPI_Splitter splitter;
+            splitter.SetArguments(args);
+            splitter.SetTools(tools);
+            if (fuzzy > 0.0) {
+                splitter.SetFuzzyValue(fuzzy);
+            }
+            splitter.Build();
+            if (!splitter.IsDone() || splitter.HasErrors()) {
+                throw std::runtime_error("splitWithOptions: operation failed");
+            }
+            return store(splitter.Shape());
+        }
+        // General fuse, as FreeCAD TopoShape::makeElementGeneralFuse does: each tool
+        // is wrapped in a compound so its own pieces never appear in Modified(base);
+        // the pieces derived from the base (degenerate ones included) are collected
+        // in history order.
+        NCollection_List<TopoDS_Shape> gfArgs;
+        gfArgs.Append(base);
+        BRep_Builder builder;
+        for (uint32_t tid : toolIds) {
+            TopoDS_Compound wrapped;
+            builder.MakeCompound(wrapped);
+            builder.Add(wrapped, get(tid));
+            gfArgs.Append(wrapped);
+        }
+        BRepAlgoAPI_BuilderAlgo generalFuse;
+        generalFuse.SetArguments(gfArgs);
+        generalFuse.SetNonDestructive(true);
+        generalFuse.SetRunParallel(true);
+        if (fuzzy > 0.0) {
+            generalFuse.SetFuzzyValue(fuzzy);
+        }
+        generalFuse.Build();
+        if (!generalFuse.IsDone() || generalFuse.HasErrors()) {
+            throw std::runtime_error("splitWithOptions: general fuse failed");
+        }
+        TopoDS_Compound result;
+        builder.MakeCompound(result);
+        const NCollection_List<TopoDS_Shape>& pieces = generalFuse.Modified(base);
+        if (pieces.IsEmpty()) {
+            builder.Add(result, base);
+        } else {
+            for (NCollection_List<TopoDS_Shape>::Iterator it(pieces); it.More(); it.Next()) {
+                builder.Add(result, it.Value());
+            }
+        }
+        return store(result);
+    } catch (const Standard_Failure& e) {
+        throw std::runtime_error(failureMessage("splitWithOptions", e));
     }
 }
 

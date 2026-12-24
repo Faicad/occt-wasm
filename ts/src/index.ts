@@ -28,6 +28,7 @@ export {
     type AddShapeOptions,
     type AlignAnchor,
     type BooleanOpOptions,
+    type SplitOptions,
     type BoundingBox,
     type BoundingBoxOptions,
     type ChamferDistance,
@@ -155,6 +156,7 @@ import type {
     BoundingBoxOptions,
     BooleanOp,
     BooleanOpOptions,
+    SplitOptions,
     UVBounds,
     Vec3,
 } from "./types.js";
@@ -504,6 +506,25 @@ export class OcctKernel {
     split(shape: ShapeHandle, tools: ShapeHandle[]): ShapeHandle {
         return wrap("split", () => {
             return this.#withU32(tools, (vec) => handle(this.#raw.split(shape, vec)));
+        });
+    }
+
+    /**
+     * Split a shape with a fuzzy tolerance and, optionally, the general-fuse
+     * piece selection that keeps degenerate / lower-dimensional pieces
+     * (BOPAlgo_Splitter when `keepDegenerate` is off).
+     * @returns A compound of the split fragments
+     * @throws OcctError */
+    splitWithOptions(
+        shape: ShapeHandle,
+        tools: ShapeHandle[],
+        options: SplitOptions = {},
+    ): ShapeHandle {
+        const { fuzzy = 0, keepDegenerate = false } = options;
+        return wrap("splitWithOptions", () => {
+            return this.#withU32(tools, (vec) =>
+                handle(this.#raw.splitWithOptions(shape, vec, fuzzy, keepDegenerate)),
+            );
         });
     }
 

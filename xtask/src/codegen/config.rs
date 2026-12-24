@@ -560,6 +560,91 @@ return store(splitter.Shape());",
         category: "booleans",
         return_type: ReturnType::ShapeId,
     },
+    // Split with the options FreeCAD's BOPTools split features use: a fuzzy
+    // tolerance, and optionally the general-fuse piece selection that keeps
+    // every piece derived from the shape (including degenerate / lower
+    // dimensional ones) in FreeCAD's childShapes order.
+    MethodSpec {
+        name: "splitWithOptions",
+        kind: MethodKind::CustomBody,
+        params: &[
+            FacadeParam::ShapeId("shapeId"),
+            FacadeParam::VectorShapeIds("toolIds"),
+            FacadeParam::Double("fuzzy"),
+            FacadeParam::Bool("keepDegenerate"),
+        ],
+        occt_class: "",
+        ctor_args: "",
+        setup_code: "\
+const TopoDS_Shape& base = get(shapeId);
+if (toolIds.empty()) {
+    return store(base);
+}
+if (!keepDegenerate) {
+    NCollection_List<TopoDS_Shape> args;
+    args.Append(base);
+    NCollection_List<TopoDS_Shape> tools;
+    for (uint32_t tid : toolIds) {
+        tools.Append(get(tid));
+    }
+    BRepAlgoAPI_Splitter splitter;
+    splitter.SetArguments(args);
+    splitter.SetTools(tools);
+    if (fuzzy > 0.0) {
+        splitter.SetFuzzyValue(fuzzy);
+    }
+    splitter.Build();
+    if (!splitter.IsDone() || splitter.HasErrors()) {
+        throw std::runtime_error(\"splitWithOptions: operation failed\");
+    }
+    return store(splitter.Shape());
+}
+// General fuse, as FreeCAD TopoShape::makeElementGeneralFuse does: each tool
+// is wrapped in a compound so its own pieces never appear in Modified(base);
+// the pieces derived from the base (degenerate ones included) are collected
+// in history order.
+NCollection_List<TopoDS_Shape> gfArgs;
+gfArgs.Append(base);
+BRep_Builder builder;
+for (uint32_t tid : toolIds) {
+    TopoDS_Compound wrapped;
+    builder.MakeCompound(wrapped);
+    builder.Add(wrapped, get(tid));
+    gfArgs.Append(wrapped);
+}
+BRepAlgoAPI_BuilderAlgo generalFuse;
+generalFuse.SetArguments(gfArgs);
+generalFuse.SetNonDestructive(true);
+generalFuse.SetRunParallel(true);
+if (fuzzy > 0.0) {
+    generalFuse.SetFuzzyValue(fuzzy);
+}
+generalFuse.Build();
+if (!generalFuse.IsDone() || generalFuse.HasErrors()) {
+    throw std::runtime_error(\"splitWithOptions: general fuse failed\");
+}
+TopoDS_Compound result;
+builder.MakeCompound(result);
+const NCollection_List<TopoDS_Shape>& pieces = generalFuse.Modified(base);
+if (pieces.IsEmpty()) {
+    builder.Add(result, base);
+} else {
+    for (NCollection_List<TopoDS_Shape>::Iterator it(pieces); it.More(); it.Next()) {
+        builder.Add(result, it.Value());
+    }
+}
+return store(result);",
+        includes: &[
+            "BRepAlgoAPI_Splitter.hxx",
+            "BRepAlgoAPI_BuilderAlgo.hxx",
+            "NCollection_List.hxx",
+            "TopoDS_Shape.hxx",
+            "TopoDS_Compound.hxx",
+            "BRep_Builder.hxx",
+        ],
+        category: "booleans",
+        return_type: ReturnType::ShapeId,
+    },
     // ── Modeling ────────────────────────────────────────────────────
     MethodSpec {
         name: "extrude",
